@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { User as UserIcon, LogIn, Mail, Lock, ArrowLeft, ShieldCheck, Zap, Sparkles, UserPlus, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { User, UserRole } from '../types';
 import ArcusLogo from './ArcusLogo';
-import { auth, db } from '../firebase';
+import { auth, db, ensureFirebaseClient } from '../firebase';
+import { ensureSupabaseClient } from '../lib/supabaseClient';
 import { useTranslation } from '../lib/i18n';
 import { 
   signInWithEmailAndPassword, 
@@ -23,6 +24,8 @@ interface Props {
   initialMode?: 'LOGIN' | 'REGISTER';
 }
 
+const SUPER_ADMIN_EMAILS = ['admin@arcus.id', 'poedji.sugianto@gmail.com', 'poedjisugianto@gmail.com', 'arcus.id@gmail.com'];
+
 export default function LoginPanel({ users, onLogin, onRegister, onUpdateUser, onBack, initialMode = 'LOGIN' }: Props) {
   const { t } = useTranslation();
   const [mode, setMode] = useState<'LOGIN' | 'REGISTER'>(initialMode);
@@ -38,26 +41,30 @@ export default function LoginPanel({ users, onLogin, onRegister, onUpdateUser, o
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!auth || !db) {
-      setError('Koneksi database tidak tersedia.');
-      return;
-    }
-
     setIsLoading(true);
     setError('');
     setSuccess('');
 
     try {
-      if (mode === 'LOGIN') {
-        const userCredential = await signInWithEmailAndPassword(auth, email, password);
-        const user = userCredential.user;
+      let activeAuth = auth;
+      let activeDb = db;
+      if (!activeAuth || !activeDb) {
+        const runtimeFb = await ensureFirebaseClient();
+        if (runtimeFb) {
+          activeAuth = runtimeFb.auth;
+          activeDb = runtimeFb.db;
+        }
+      }
 
-        if (user) {
-          // Fetch additional profile data from Firestore safely
-          let profileData = null;
-          if (db) {
+      if (activeAuth && activeDb) {
+        if (mode === 'LOGIN') {
+          const userCredential = await signInWithEmailAndPassword(activeAuth, email, password);
+          const user = userCredential.user;
+
+          if (user) {
+            let profileData: any = null;
             try {
-              const profileSnap = await getDoc(doc(db, 'profiles', user.uid));
+              const profileSnap = await getDoc(doc(activeDb, 'profiles', user.uid));
               if (profileSnap.exists()) {
                 const rawProfile = profileSnap.data();
                 profileData = rawProfile?.data || rawProfile;
@@ -65,52 +72,48 @@ export default function LoginPanel({ users, onLogin, onRegister, onUpdateUser, o
             } catch (profileErr) {
               console.warn("Could not fetch profile document from Firestore:", profileErr);
             }
+
+            const cleanEmail = (user.email || '').toLowerCase().trim();
+            const isSuper = profileData?.role === 'SUPERADMIN' ||
+              profileData?.role === 'superadmin' ||
+              SUPER_ADMIN_EMAILS.includes(cleanEmail);
+
+            const loggedInUser: User = {
+              id: user.uid,
+              email: user.email || '',
+              name: profileData?.name || user.displayName || user.email?.split('@')[0] || 'User',
+              phone: profileData?.phone || '',
+              isOrganizer: true,
+              isVerified: user.emailVerified,
+              isSuperAdmin: isSuper,
+              role: isSuper ? UserRole.SUPERADMIN : ((profileData?.role as UserRole) || UserRole.ORGANIZER)
+            };
+            onLogin(loggedInUser);
+          }
+        } else {
+          if (password !== confirmPassword) {
+            setError('Konfirmasi password tidak cocok.');
+            return;
           }
 
-          const isSuper = profileData?.role === 'SUPERADMIN' || 
-                         profileData?.role === 'superadmin' || 
-                         user.email === 'admin@arcus.id' || 
-                         user.email === 'poedji.sugianto@gmail.com';
+          const userCredential = await createUserWithEmailAndPassword(activeAuth, email, password);
+          const user = userCredential.user;
 
-          const loggedInUser: User = {
-            id: user.uid,
-            email: user.email || '',
-            name: profileData?.name || user.displayName || user.email?.split('@')[0] || 'User',
-            phone: profileData?.phone || '',
-            isOrganizer: true,
-            isVerified: user.emailVerified,
-            isSuperAdmin: isSuper,
-            role: isSuper ? UserRole.SUPERADMIN : ((profileData?.role as UserRole) || UserRole.ORGANIZER)
-          };
-          onLogin(loggedInUser);
-        }
-      } else {
-        if (password !== confirmPassword) {
-          setError('Konfirmasi password tidak cocok.');
-          setIsLoading(false);
-          return;
-        }
+          if (user) {
+            await updateProfile(user, { displayName: name });
 
-        const userCredential = await createUserWithEmailAndPassword(auth, email, password);
-        const user = userCredential.user;
+            const newUser: User = {
+              id: user.uid,
+              email,
+              name,
+              phone,
+              isOrganizer: true,
+              isVerified: false,
+              role: UserRole.ORGANIZER
+            };
 
-        if (user) {
-          await updateProfile(user, { displayName: name });
-          
-          const newUser: User = {
-            id: user.uid,
-            email,
-            name,
-            phone,
-            isOrganizer: true,
-            isVerified: false,
-            role: UserRole.ORGANIZER
-          };
-          
-          // Create profile in Firestore
-          if (db) {
             try {
-              await setDoc(doc(db, 'profiles', user.uid), {
+              await setDoc(doc(activeDb, 'profiles', user.uid), {
                 id: user.uid,
                 email: newUser.email,
                 name: newUser.name,
@@ -121,22 +124,116 @@ export default function LoginPanel({ users, onLogin, onRegister, onUpdateUser, o
             } catch (pErr) {
               console.warn("Could not write initial profile document:", pErr);
             }
+
+            onRegister(newUser);
+            onLogin(newUser);
           }
-          
+        }
+        return;
+      }
+
+      // Fallback: Supabase Auth when Firebase client is unavailable (e.g. Vercel with Supabase Env Vars)
+      const supabase = await ensureSupabaseClient();
+      if (!supabase) {
+        setError('Database belum dikonfigurasi di hosting ini. Tambahkan Environment Variables (VITE_FIREBASE_* atau VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY) di Vercel lalu Redeploy.');
+        return;
+      }
+
+      if (mode === 'LOGIN') {
+        const { data, error: supaErr } = await supabase.auth.signInWithPassword({ email, password });
+        if (supaErr || !data.user) {
+          throw new Error(supaErr?.message || 'Email atau password salah.');
+        }
+
+        const supaUser = data.user;
+        let profileData: any = null;
+        try {
+          const { data: prof } = await supabase
+            .from('profiles')
+            .select('*')
+            .eq('id', supaUser.id)
+            .maybeSingle();
+          profileData = prof;
+        } catch {
+          // ignore if profiles table has not been populated yet
+        }
+
+        const cleanEmail = (supaUser.email || email).toLowerCase().trim();
+        const isSuper = profileData?.role === 'SUPERADMIN' || SUPER_ADMIN_EMAILS.includes(cleanEmail);
+        const loggedInUser: User = {
+          id: supaUser.id,
+          email: supaUser.email || email,
+          name: profileData?.name || supaUser.user_metadata?.name || cleanEmail.split('@')[0] || 'User',
+          phone: profileData?.phone || supaUser.user_metadata?.phone || '',
+          isOrganizer: true,
+          isVerified: Boolean(supaUser.email_confirmed_at),
+          isSuperAdmin: isSuper,
+          role: isSuper ? UserRole.SUPERADMIN : ((profileData?.role as UserRole) || UserRole.ORGANIZER)
+        };
+        onLogin(loggedInUser);
+      } else {
+        if (password !== confirmPassword) {
+          setError('Konfirmasi password tidak cocok.');
+          return;
+        }
+
+        const { data, error: signUpErr } = await supabase.auth.signUp({
+          email,
+          password,
+          options: {
+            data: { name, phone }
+          }
+        });
+        if (signUpErr || !data.user) {
+          throw new Error(signUpErr?.message || 'Gagal mendaftar akun baru.');
+        }
+
+        const cleanEmail = (data.user.email || email).toLowerCase().trim();
+        const isSuper = SUPER_ADMIN_EMAILS.includes(cleanEmail);
+        const newUser: User = {
+          id: data.user.id,
+          email: data.user.email || email,
+          name,
+          phone,
+          isOrganizer: true,
+          isVerified: Boolean(data.user.email_confirmed_at),
+          isSuperAdmin: isSuper,
+          role: isSuper ? UserRole.SUPERADMIN : UserRole.ORGANIZER
+        };
+
+        if (data.session) {
+          try {
+            await supabase.from('profiles').upsert({
+              id: newUser.id,
+              email: newUser.email,
+              name: newUser.name,
+              role: newUser.role,
+              phone: newUser.phone || null,
+              is_verified: Boolean(newUser.isVerified),
+              metadata: newUser
+            }, { onConflict: 'id' });
+          } catch (pErr) {
+            console.warn("Supabase profile upsert skipped:", pErr);
+          }
           onRegister(newUser);
           onLogin(newUser);
+        } else {
+          onRegister(newUser);
+          setSuccess('Pendaftaran berhasil! Silakan cek kotak masuk atau folder spam email Anda untuk konfirmasi sebelum login.');
+          setMode('LOGIN');
         }
       }
     } catch (err: any) {
       console.error("Auth error:", err);
       let msg = err.message || 'Terjadi kesalahan autentikasi.';
-      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential') {
+      const lowerMsg = msg.toLowerCase();
+      if (err.code === 'auth/user-not-found' || err.code === 'auth/wrong-password' || err.code === 'auth/invalid-credential' || lowerMsg.includes('invalid login credentials')) {
         msg = 'Email atau Password salah. Silakan coba lagi.';
-      } else if (err.code === 'auth/email-already-in-use') {
+      } else if (err.code === 'auth/email-already-in-use' || lowerMsg.includes('already registered')) {
         msg = 'Email sudah terdaftar. Silakan login atau gunakan email lain.';
       } else if (err.code === 'auth/operation-not-allowed') {
         msg = 'Metode login ini belum diaktifkan di Firebase Console. Silakan aktifkan Email/Password dan Google di tab Authentication.';
-      } else if (msg.toLowerCase().includes('client is offline')) {
+      } else if (lowerMsg.includes('client is offline')) {
         msg = 'Koneksi ke Firebase Database terputus. Pastikan Environment Variables Vercel sudah di-Redeploy.';
       }
       setError(msg);
@@ -154,7 +251,26 @@ export default function LoginPanel({ users, onLogin, onRegister, onUpdateUser, o
     setSuccess('');
     setIsLoading(true);
     try {
-      await sendPasswordResetEmail(auth, email);
+      let activeAuth = auth;
+      if (!activeAuth) {
+        const runtimeFb = await ensureFirebaseClient();
+        activeAuth = runtimeFb?.auth;
+      }
+      if (activeAuth) {
+        await sendPasswordResetEmail(activeAuth, email);
+        setSuccess('Instruksi reset password telah dikirim ke email Anda. Silakan cek kotak masuk atau folder spam.');
+        return;
+      }
+
+      const supabase = await ensureSupabaseClient();
+      if (!supabase) {
+        setError('Database belum dikonfigurasi di hosting ini.');
+        return;
+      }
+      const { error: resetErr } = await supabase.auth.resetPasswordForEmail(email, {
+        redirectTo: window.location.origin
+      });
+      if (resetErr) throw new Error(resetErr.message);
       setSuccess('Instruksi reset password telah dikirim ke email Anda. Silakan cek kotak masuk atau folder spam.');
     } catch (err: any) {
       setError(err.message || 'Gagal mengirim email reset password.');
@@ -164,62 +280,84 @@ export default function LoginPanel({ users, onLogin, onRegister, onUpdateUser, o
   };
 
   const handleGoogleLogin = async () => {
-    if (!auth) return;
     setIsLoading(true);
     setError('');
-    const provider = new GoogleAuthProvider();
     try {
-      const result = await signInWithPopup(auth, provider);
-      const user = result.user;
-      
-      let profileData = null;
-      let exists = false;
-      if (db) {
-        try {
-          const profileSnap = await getDoc(doc(db, 'profiles', user.uid));
-          exists = profileSnap.exists();
-          if (exists) {
-            const rawProfile = profileSnap.data();
-            profileData = rawProfile?.data || rawProfile;
+      let activeAuth = auth;
+      let activeDb = db;
+      if (!activeAuth || !activeDb) {
+        const runtimeFb = await ensureFirebaseClient();
+        if (runtimeFb) {
+          activeAuth = runtimeFb.auth;
+          activeDb = runtimeFb.db;
+        }
+      }
+
+      if (activeAuth) {
+        const provider = new GoogleAuthProvider();
+        const result = await signInWithPopup(activeAuth, provider);
+        const user = result.user;
+
+        let profileData: any = null;
+        let exists = false;
+        if (activeDb) {
+          try {
+            const profileSnap = await getDoc(doc(activeDb, 'profiles', user.uid));
+            exists = profileSnap.exists();
+            if (exists) {
+              const rawProfile = profileSnap.data();
+              profileData = rawProfile?.data || rawProfile;
+            }
+          } catch (pErr) {
+            console.warn("Google login: could not fetch profile document:", pErr);
           }
-        } catch (pErr) {
-          console.warn("Google login: could not fetch profile document:", pErr);
         }
+
+        const cleanEmail = (user.email || '').toLowerCase().trim();
+        const isSuper = profileData?.role === 'SUPERADMIN' ||
+          profileData?.role === 'superadmin' ||
+          SUPER_ADMIN_EMAILS.includes(cleanEmail);
+
+        const loggedInUser: User = {
+          id: user.uid,
+          email: user.email || '',
+          name: profileData?.name || user.displayName || user.email?.split('@')[0] || 'User',
+          phone: profileData?.phone || '',
+          isOrganizer: true,
+          isVerified: user.emailVerified,
+          isSuperAdmin: isSuper,
+          role: isSuper ? UserRole.SUPERADMIN : ((profileData?.role as UserRole) || UserRole.ORGANIZER)
+        };
+
+        if (!exists && activeDb) {
+          try {
+            await setDoc(doc(activeDb, 'profiles', user.uid), {
+              id: user.uid,
+              email: loggedInUser.email,
+              name: loggedInUser.name,
+              role: loggedInUser.role,
+              data: loggedInUser,
+              updatedAt: new Date().toISOString()
+            }, { merge: true });
+          } catch (sErr) {
+            console.warn("Google login: could not create profile document:", sErr);
+          }
+        }
+
+        onLogin(loggedInUser);
+        return;
       }
 
-      const isSuper = profileData?.role === 'SUPERADMIN' || 
-                     profileData?.role === 'superadmin' || 
-                     user.email === 'admin@arcus.id' || 
-                     user.email === 'poedji.sugianto@gmail.com';
-
-      const loggedInUser: User = {
-        id: user.uid,
-        email: user.email || '',
-        name: profileData?.name || user.displayName || user.email?.split('@')[0] || 'User',
-        phone: profileData?.phone || '',
-        isOrganizer: true,
-        isVerified: user.emailVerified,
-        isSuperAdmin: isSuper,
-        role: isSuper ? UserRole.SUPERADMIN : ((profileData?.role as UserRole) || UserRole.ORGANIZER)
-      };
-
-      // If profile doesn't exist, try to create one
-      if (!exists && db) {
-        try {
-          await setDoc(doc(db, 'profiles', user.uid), {
-            id: user.uid,
-            email: loggedInUser.email,
-            name: loggedInUser.name,
-            role: loggedInUser.role,
-            data: loggedInUser,
-            updatedAt: new Date().toISOString()
-          }, { merge: true });
-        } catch (sErr) {
-          console.warn("Google login: could not create profile document:", sErr);
-        }
+      const supabase = await ensureSupabaseClient();
+      if (!supabase) {
+        setError('Database belum dikonfigurasi di hosting ini. Tambahkan Environment Variables (VITE_FIREBASE_* atau VITE_SUPABASE_URL & VITE_SUPABASE_ANON_KEY) di Vercel lalu Redeploy.');
+        return;
       }
-
-      onLogin(loggedInUser);
+      const { error: oauthErr } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin }
+      });
+      if (oauthErr) throw new Error(oauthErr.message);
     } catch (err: any) {
       console.error("Google Auth error:", err);
       let msg = err.message || 'Gagal login dengan Google.';

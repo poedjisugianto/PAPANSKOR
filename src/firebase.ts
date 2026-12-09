@@ -41,7 +41,26 @@ const getFirebaseConfig = (): FirebaseConfig => {
 
 const firebaseConfig = getFirebaseConfig();
 
-const app = (() => {
+const initFirebaseFromConfig = (cfg: FirebaseConfig) => {
+  if (!cfg.apiKey) return null;
+  const firebaseApp = getApps().length > 0 ? getApp() : initializeApp(cfg);
+  const dbId = cfg.firestoreDatabaseId;
+  const firestoreInstance =
+    dbId && dbId.trim() !== "" && dbId !== "(default)"
+      ? getFirestore(firebaseApp, dbId)
+      : dbId === "(default)"
+      ? getFirestore(firebaseApp, "(default)")
+      : getFirestore(firebaseApp);
+
+  return {
+    app: firebaseApp,
+    db: firestoreInstance,
+    auth: getAuth(firebaseApp),
+    storage: getStorage(firebaseApp)
+  };
+};
+
+let app: any = (() => {
   try {
     if (getApps().length > 0) return getApp();
     if (!firebaseConfig.apiKey || firebaseConfig.apiKey === "") {
@@ -55,7 +74,7 @@ const app = (() => {
   }
 })();
 
-export const db = (() => {
+export let db: any = (() => {
   if (!app) return null as any;
   const dbId = firebaseConfig.firestoreDatabaseId;
   if (dbId && dbId.trim() !== "" && dbId !== "(default)") {
@@ -66,8 +85,40 @@ export const db = (() => {
   }
   return getFirestore(app);
 })();
-export const auth = app ? getAuth(app) : null as any;
-export const storage = app ? getStorage(app) : null as any;
+export let auth: any = app ? getAuth(app) : null as any;
+export let storage: any = app ? getStorage(app) : null as any;
+
+let runtimeInitPromise: Promise<{ auth: any; db: any } | null> | null = null;
+
+export async function ensureFirebaseClient(): Promise<{ auth: any; db: any } | null> {
+  if (auth && db) return { auth, db };
+  if (runtimeInitPromise) return runtimeInitPromise;
+
+  runtimeInitPromise = (async () => {
+    try {
+      const res = await fetch('/api/public-config');
+      if (!res.ok) return null;
+      const payload = await res.json();
+      if (payload?.firebaseConfigured && payload?.firebaseConfig?.apiKey) {
+        const initialized = initFirebaseFromConfig(payload.firebaseConfig);
+        if (initialized) {
+          app = initialized.app;
+          db = initialized.db;
+          auth = initialized.auth;
+          storage = initialized.storage;
+          return { auth, db };
+        }
+      }
+    } catch {
+      // ignore network error
+    }
+    return null;
+  })();
+
+  const result = await runtimeInitPromise;
+  if (!result) runtimeInitPromise = null;
+  return result;
+}
 
 // Enable Offline Persistence to save quota reads
 // Persistence is disabled as it often causes "Internal Assertion Failed" crashes 

@@ -92,7 +92,8 @@ import SelfServiceIdCardPortal from './components/SelfServiceIdCardPortal';
 import MedalStandingsPanel from './components/MedalStandingsPanel';
 import OfflineIndicator from './components/OfflineIndicator';
 
-import { auth, db } from './firebase';
+import { auth, db, ensureFirebaseClient } from './firebase';
+import { getSupabaseClient, ensureSupabaseClient } from './lib/supabaseClient';
 import { sanitizeForFirestore, mergeTournamentSettings, mergeCertificateConfig, findCategoryConfig } from './lib/firestoreUtils';
 import { migrateSettingsImagesToStorage, stripOversizedDataUrls } from './lib/photoService';
 import {
@@ -205,6 +206,13 @@ const getApiAuthHeaders = async (): Promise<Record<string, string>> => {
       if (auth.currentUser) {
         const token = await auth.currentUser.getIdToken();
         if (token) return { Authorization: `Bearer ${token}` };
+      }
+    }
+    const supabase = getSupabaseClient();
+    if (supabase) {
+      const { data } = await supabase.auth.getSession();
+      if (data?.session?.access_token) {
+        return { Authorization: `Bearer ${data.session.access_token}` };
       }
     }
   } catch {
@@ -1072,7 +1080,34 @@ export default function App() {
 
   // 2. Authentication & Real-time Subscriptions
   useEffect(() => {
-    if (!auth || !db) return;
+    if (!auth || !db) {
+      void ensureFirebaseClient();
+      let supaUnsub: (() => void) | null = null;
+      void ensureSupabaseClient().then((supabase) => {
+        if (!supabase) return;
+        const { data: sub } = supabase.auth.onAuthStateChange(async (_event, session) => {
+          const sUser = session?.user;
+          if (!sUser) return;
+          const cleanEmail = (sUser.email || '').toLowerCase().trim();
+          const isSuper = ['poedji.sugianto@gmail.com', 'poedjisugianto@gmail.com', 'admin@arcus.id', 'arcus.id@gmail.com'].includes(cleanEmail);
+          const restoredUser: User = {
+            id: sUser.id,
+            email: sUser.email || '',
+            name: sUser.user_metadata?.name || cleanEmail.split('@')[0] || 'User',
+            phone: sUser.user_metadata?.phone || '',
+            isOrganizer: true,
+            isVerified: Boolean(sUser.email_confirmed_at),
+            isSuperAdmin: isSuper,
+            role: isSuper ? UserRole.SUPERADMIN : UserRole.ORGANIZER
+          };
+          setAppState(prev => (prev.currentUser?.id === restoredUser.id ? prev : { ...prev, currentUser: restoredUser }));
+        });
+        supaUnsub = () => sub.subscription.unsubscribe();
+      });
+      return () => {
+        if (supaUnsub) supaUnsub();
+      };
+    }
     
     let unsubUserEvents: (() => void) | null = null;
     let unsubPublicEvents: (() => void) | null = null;
@@ -2125,6 +2160,8 @@ export default function App() {
 
   const handleLogout = async () => {
     if (auth) await signOut(auth);
+    const supabase = getSupabaseClient();
+    if (supabase) await supabase.auth.signOut().catch(() => {});
     setAppState(prev => ({ ...prev, currentUser: null, activeEventId: null, activeScorer: null }));
     try {
       sessionStorage.removeItem('arcus_active_route');

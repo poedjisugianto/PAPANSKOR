@@ -2578,10 +2578,19 @@ app.get("/api/cert-image-proxy", async (req, res) => {
 let cachedSupabaseAdmin: SupabaseClient | null = null;
 let cachedSupabaseKeySignature = "";
 
+function isPostgresConnectionString(val: string): boolean {
+  const lower = val.trim().toLowerCase();
+  return lower.startsWith("postgresql://") || lower.startsWith("postgres://");
+}
+
+function isPublishableKey(val: string): boolean {
+  return val.trim().toLowerCase().startsWith("sb_publishable_");
+}
+
 function getSupabaseAdmin(): SupabaseClient | null {
   const url = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim();
   const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  if (!url || !serviceKey) return null;
+  if (!url || !serviceKey || isPostgresConnectionString(serviceKey) || isPublishableKey(serviceKey)) return null;
 
   const signature = `${url}::${serviceKey.slice(0, 12)}`;
   if (!cachedSupabaseAdmin || cachedSupabaseKeySignature !== signature) {
@@ -2622,22 +2631,53 @@ async function verifyFirebaseBearerToken(req: express.Request): Promise<{ uid: s
   }
 
   const apiKey = firebaseConfig.apiKey || process.env.VITE_FIREBASE_API_KEY;
-  if (!apiKey) return null;
-  try {
-    const lookupRes = await axios.post(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
-      { idToken },
-      { timeout: 5000 }
-    );
-    const user = lookupRes.data?.users?.[0];
-    if (user?.localId) {
-      return {
-        uid: String(user.localId),
-        email: String(user.email || "").toLowerCase().trim()
-      };
+  if (apiKey) {
+    try {
+      const lookupRes = await axios.post(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+        { idToken },
+        { timeout: 5000 }
+      );
+      const user = lookupRes.data?.users?.[0];
+      if (user?.localId) {
+        return {
+          uid: String(user.localId),
+          email: String(user.email || "").toLowerCase().trim()
+        };
+      }
+    } catch {
+      // Fallback to Supabase JWT verification below
     }
-  } catch {
-    return null;
+  }
+
+  const supaUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "").trim();
+  const supaApiKey = (
+    (process.env.SUPABASE_SERVICE_ROLE_KEY &&
+    !isPostgresConnectionString(process.env.SUPABASE_SERVICE_ROLE_KEY) &&
+    !isPublishableKey(process.env.SUPABASE_SERVICE_ROLE_KEY)
+      ? process.env.SUPABASE_SERVICE_ROLE_KEY
+      : "") ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ""
+  ).trim();
+  if (supaUrl && supaApiKey) {
+    try {
+      const userRes = await axios.get(`${supaUrl}/auth/v1/user`, {
+        headers: {
+          apikey: supaApiKey,
+          Authorization: `Bearer ${idToken}`
+        },
+        timeout: 5000
+      });
+      if (userRes.data?.id) {
+        return {
+          uid: String(userRes.data.id),
+          email: String(userRes.data.email || "").toLowerCase().trim()
+        };
+      }
+    } catch {
+      return null;
+    }
   }
   return null;
 }
@@ -2721,7 +2761,58 @@ async function verifyEventWriteCaller(
   return { ok: false, status: 401, reason: "authentication_required" };
 }
 
+app.get("/api/public-config", (_req, res) => {
+  const projectId = String(firebaseConfig.projectId || process.env.VITE_FIREBASE_PROJECT_ID || process.env.FIREBASE_PROJECT_ID || "").trim();
+  const apiKey = String(firebaseConfig.apiKey || process.env.VITE_FIREBASE_API_KEY || process.env.FIREBASE_API_KEY || "").trim();
+  const authDomain = String(firebaseConfig.authDomain || process.env.VITE_FIREBASE_AUTH_DOMAIN || (projectId ? `${projectId}.firebaseapp.com` : "")).trim();
+  const storageBucket = String(firebaseConfig.storageBucket || process.env.VITE_FIREBASE_STORAGE_BUCKET || (projectId ? `${projectId}.firebasestorage.app` : "")).trim();
+  const messagingSenderId = String(firebaseConfig.messagingSenderId || process.env.VITE_FIREBASE_MESSAGING_SENDER_ID || "").trim();
+  const appId = String(firebaseConfig.appId || process.env.VITE_FIREBASE_APP_ID || "").trim();
+  const measurementId = String(firebaseConfig.measurementId || process.env.VITE_FIREBASE_MEASUREMENT_ID || "").trim();
+  const firestoreDatabaseId = String(firebaseConfig.firestoreDatabaseId || process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID || process.env.FIREBASE_DATABASE_ID || "").trim();
+
+  const supabaseUrl = String(process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "").trim();
+  const supabaseAnonKey = String(process.env.VITE_SUPABASE_ANON_KEY || "").trim();
+
+  return res.json({
+    firebaseConfigured: Boolean(apiKey && projectId),
+    firebaseConfig: apiKey && projectId ? {
+      apiKey,
+      authDomain,
+      projectId,
+      storageBucket,
+      messagingSenderId,
+      appId,
+      measurementId,
+      firestoreDatabaseId
+    } : null,
+    supabaseConfigured: Boolean(supabaseUrl && supabaseAnonKey),
+    supabaseConfig: supabaseUrl && supabaseAnonKey ? {
+      url: supabaseUrl,
+      anonKey: supabaseAnonKey
+    } : null
+  });
+});
+
 app.get("/api/supabase/health", async (_req, res) => {
+  const rawServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  if (rawServiceKey && isPostgresConnectionString(rawServiceKey)) {
+    return res.json({
+      configured: false,
+      connected: false,
+      invalidServiceKey: true,
+      message: "SUPABASE_SERVICE_ROLE_KEY berisi connection string postgresql://. Ganti dengan Secret / service_role API key dari Supabase Project Settings -> API Keys."
+    });
+  }
+  if (rawServiceKey && isPublishableKey(rawServiceKey)) {
+    return res.json({
+      configured: false,
+      connected: false,
+      invalidServiceKey: true,
+      message: "SUPABASE_SERVICE_ROLE_KEY saat ini berisi Publishable key (sb_publishable_...). Ganti dengan Secret key (sb_secret_...) atau service_role JWT dari Supabase Project Settings -> API Keys."
+    });
+  }
+
   const supabase = getSupabaseAdmin();
   if (!supabase) {
     return res.json({
@@ -2743,18 +2834,24 @@ app.get("/api/supabase/health", async (_req, res) => {
     "system_configs"
   ];
   const missingTables: string[] = [];
+  let queryErrorMsg = "";
 
   try {
     for (const tbl of requiredTables) {
       const { error } = await supabase.from(tbl).select("id", { head: true, count: "exact" }).limit(1);
-      if (error && (error.code === "42P01" || String(error.message || "").includes("does not exist"))) {
-        missingTables.push(tbl);
+      if (error) {
+        if (error.code === "42P01" || String(error.message || "").includes("does not exist")) {
+          missingTables.push(tbl);
+        } else {
+          queryErrorMsg = error.message || error.code || "Supabase query error";
+        }
       }
     }
     return res.json({
       configured: true,
-      connected: missingTables.length === 0,
-      missingTables
+      connected: missingTables.length === 0 && !queryErrorMsg,
+      missingTables,
+      ...(queryErrorMsg ? { message: queryErrorMsg } : {})
     });
   } catch (err: any) {
     return res.status(500).json({
