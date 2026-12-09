@@ -1,0 +1,293 @@
+@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400..900;1,400..900&family=Cinzel:wght@400..900&family=Montserrat:wght@300..900&family=Oswald:wght@200..700&family=Space+Grotesk:wght@300..700&family=Inter:wght@300..900&family=JetBrains+Mono:wght@400;700&family=Cormorant+Garamond:ital,wght@1,300..700&family=Bebas+Neue&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-oswald: "Oswald", sans-serif;
+  --font-display: "Space Grotesk", sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+  
+  --color-arcus-red: #E61E2A;
+  --color-arcus-sun: #FFD23F;
+  --color-arcus-navy: #0F172A;
+  --color-arcus-dark: #0F172A;
+  --color-arcus-slate: #64748B;
+  
+  --breakpoint-xs: 400px;
+  
+  --shadow-premium: 0 20px 50px rgba(15, 23, 42, 0.1);
+  --radius-xl: 1.5rem;
+  --radius-2xl: 2rem;
+  --radius-3xl: 3rem;
+  @keyframes spin-slow {
+    from { transform: rotate(0deg); }
+    to { transform: rotate(360deg); }
+  }
+  @keyframes shimmer {
+    100% {
+      transform: translateX(100%);
+    }
+  }
+}
+
+@utility animate-spin-slow {
+  animation: spin-slow 8s linear infinite;
+}
+
+@utility animate-shimmer {
+  animation: shimmer 2s infinite;
+}
+
+@layer base {
+  body {
+    @apply bg-[#FBFBFD] text-slate-900 antialiased selection:bg-arcus-red selection:text-white;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  }
+
+  h1, h2, h3, h4, h5, h6 {
+    @apply font-oswald tracking-tight;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply px-8 py-4 bg-slate-900 text-white rounded-2xl font-black uppercase tracking-widest text-[10px] hover:bg-slate-800 transition-all shadow-xl shadow-slate-200 active:scale-95 flex items-center justify-center gap-2;
+  }
+
+  .btn-secondary {
+    @apply px-8 py-4 bg-white text-slate-900 rounded-2xl font-black uppercase tracking-widest text-[10px] hover:bg-slate-50 transition-all border border-slate-100 shadow-sm active:scale-95 flex items-center justify-center gap-2;
+  }
+
+  .glass-card {
+    @apply bg-white/80 backdrop-blur-md border border-white shadow-premium rounded-[2.5rem];
+  }
+
+  .tech-label {
+    @apply text-[9px] font-black uppercase tracking-[0.2em] text-slate-700;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-track {
+    @apply bg-transparent;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    @apply bg-slate-200 rounded-full hover:bg-slate-300 transition-colors;
+  }
+}
+
+@layer utilities {
+  .text-gradient {
+    @apply bg-clip-text text-transparent bg-gradient-to-br from-slate-900 to-slate-500;
+  }
+  
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  .print-area-portal {
+    display: none;
+  }
+
+  .certificate-print-portal {
+    display: none;
+  }
+
+  @media print {
+    /* Hide non-printable elements */
+    .print-hidden, .print\:hidden {
+      display: none !important;
+    }
+
+    /* Isolate printable report sheet when printing */
+    body:has(#printable-report-sheet) {
+      background: white !important;
+      color: black !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+
+    body:has(#printable-report-sheet) #root {
+      display: none !important;
+    }
+
+    body:has(#printable-report-sheet) .modal-backdrop,
+    body:has(#printable-report-sheet) [role="dialog"] {
+      background: transparent !important;
+    }
+
+    body.printing-active {
+      background: white !important;
+      color: black !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    body.printing-active #root {
+      display: none !important;
+    }
+
+    body.printing-active .print-area-portal {
+      display: block !important;
+      width: 100% !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      background: white !important;
+    }
+
+    .scoresheets-print-wrapper {
+      width: 100% !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      background: white !important;
+    }
+
+    .scoresheet-print-page {
+      page-break-after: always !important;
+      break-after: page !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+      width: 100% !important;
+      box-sizing: border-box !important;
+      margin: 0 !important;
+      padding: 4mm !important;
+      border: 2px solid #000 !important;
+      background: white !important;
+      color: black !important;
+    }
+
+    .scoresheet-print-page:last-child {
+      page-break-after: avoid !important;
+      break-after: avoid !important;
+    }
+
+    .page-break-before {
+      page-break-before: always !important;
+      break-before: page !important;
+    }
+
+    .id-card-print-group {
+      width: 100% !important;
+      box-sizing: border-box !important;
+    }
+
+    /* Certificate Specific Print Rules */
+    body.printing-certificate-active #root {
+      display: none !important;
+    }
+
+    body.printing-certificate-active {
+      background: white !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      width: 297mm !important;
+      height: 210mm !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    body.printing-certificate-active .certificate-print-portal {
+      display: block !important;
+      width: 297mm !important;
+      margin: 0 auto !important;
+      padding: 0 !important;
+    }
+
+    .certificate-sheet-page {
+      page-break-after: always !important;
+      break-after: page !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+      width: 297mm !important;
+      height: 210mm !important;
+      max-height: 210mm !important;
+      min-height: 210mm !important;
+      margin: 0 auto !important;
+      padding: 0 !important;
+      box-sizing: border-box !important;
+      overflow: hidden !important;
+      position: relative !important;
+    }
+
+    .certificate-sheet-page:last-child {
+      page-break-after: auto !important;
+      break-after: auto !important;
+    }
+
+    .page-break-before-always {
+      page-break-before: always;
+      break-before: page;
+    }
+
+    .page-break-after-always {
+      page-break-after: always !important;
+      break-after: page !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+      box-sizing: border-box !important;
+    }
+
+    .page-break-after-always:last-child {
+      page-break-after: avoid !important;
+      break-after: avoid !important;
+    }
+
+    body {
+      background-color: white !important;
+      margin: 0;
+      padding: 0;
+    }
+
+    @page {
+      size: auto;
+      margin: 0;
+    }
+
+    * {
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    /* Print table styling */
+    #printable-report-sheet table {
+      width: 100% !important;
+      border-collapse: collapse !important;
+      page-break-inside: auto !important;
+    }
+
+    #printable-report-sheet tr {
+      page-break-inside: avoid !important;
+      page-break-after: auto !important;
+    }
+
+    #printable-report-sheet thead {
+      display: table-header-group !important;
+    }
+
+    #printable-report-sheet table:not(.borderless-table) th,
+    #printable-report-sheet table:not(.borderless-table) td {
+      border: 1px solid #475569 !important;
+    }
+
+    #printable-report-sheet table.borderless-table th,
+    #printable-report-sheet table.borderless-table td {
+      border: none !important;
+    }
+
+    .break-inside-avoid {
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+    }
+  }
+}
